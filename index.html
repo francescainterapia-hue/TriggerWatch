@@ -1,0 +1,584 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TriggerWatch — find out the triggers before you watch</title>
+  <meta name="description" content="Scopri i trigger warning di film e serie TV prima di guardarli" />
+  <meta name="theme-color" content="#1a1a1a" />
+  <script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: Georgia, serif; background: #f8f8f6; }
+    button { font-family: Georgia, serif; }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+  <script type="text/babel">
+const { useState, useEffect } = React;
+
+const SUPABASE_URL = "https://euahvhtsxorfoiiloctv.supabase.co";
+const SUPABASE_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImV1YWh2aHRzeG9yZm9paWxvY3R2Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODA2NzMwMTYsImV4cCI6MjA5NjI0OTAxNn0.bNZ7nkt52PY21UDp4xJk1s_uLNK57NRBck_HLNVw63M";
+const TMDB_KEY = "d1561e08fafb1aea407f94cb20bbf304";
+const TMDB_BASE = "https://api.themoviedb.org/3";
+const IMG_BASE = "https://image.tmdb.org/t/p/w500";
+
+const TRIGGERS = [
+  { id: "violence", label: "Violenza / Sangue", emoji: "🩸", color: "#c0392b" },
+  { id: "death", label: "Morte / Lutto", emoji: "🕯️", color: "#7f8c8d" },
+  { id: "eating", label: "Disturbi Alimentari", emoji: "⚠️", color: "#e67e22" },
+  { id: "selfharm", label: "Autolesionismo / Suicidio", emoji: "🚨", color: "#e74c3c" },
+  { id: "abuse", label: "Abusi (fisici, psicologici, sessuali)", emoji: "🛡️", color: "#d35400" },
+  { id: "addiction", label: "Dipendenze (alcol, droghe)", emoji: "💊", color: "#8e44ad" },
+  { id: "adult", label: "Contenuti per Adulti", emoji: "🔞", color: "#c0392b" },
+  { id: "illness", label: "Malattie", emoji: "🏥", color: "#16a085" },
+  { id: "racism", label: "Razzismo / Discriminazione", emoji: "✊", color: "#6d4c41" },
+  { id: "lgbtqia", label: "Violenza contro persone LGBTQIA+", emoji: "🏳️‍🌈", color: "#8e44ad" },
+];
+
+const PHOBIAS = [
+  { id: "aracnofobia", label: "🕷️ Aracnofobia" },
+  { id: "ofidiofobia", label: "🐍 Ofidiofobia" },
+  { id: "entomofobia", label: "🐛 Entomofobia" },
+  { id: "claustrofobia", label: "📦 Claustrofobia" },
+  { id: "acrofobia", label: "🏔️ Acrofobia" },
+  { id: "talassofobia", label: "🌊 Talassofobia" },
+  { id: "tripofobia", label: "🕳️ Tripofobia" },
+  { id: "emofobia", label: "🩸 Emofobia" },
+  { id: "coulrofobia", label: "🤡 Coulrofobia" },
+  { id: "pediofobia", label: "🪆 Pediofobia" },
+  { id: "necrofobia", label: "💀 Necrofobia" },
+  { id: "altro", label: "➕ Altro" },
+];
+const PHOBIA_IDS = PHOBIAS.filter(p => p.id !== "altro").map(p => p.id);
+
+// Supabase helpers
+async function sbFetch(path, options = {}) {
+  const res = await fetch(`${SUPABASE_URL}/rest/v1/${path}`, {
+    ...options,
+    headers: {
+      "apikey": SUPABASE_KEY,
+      "Authorization": `Bearer ${SUPABASE_KEY}`,
+      "Content-Type": "application/json",
+      "Prefer": "return=representation",
+      ...options.headers,
+    },
+  });
+  if (!res.ok) throw new Error(await res.text());
+  const text = await res.text();
+  return text ? JSON.parse(text) : null;
+}
+
+async function getMovie(id) {
+  const data = await sbFetch(`movies?id=eq.${id}&limit=1`);
+  return data?.[0] || null;
+}
+
+async function saveMovie(movie) {
+  await sbFetch("movies", {
+    method: "POST",
+    headers: { "Prefer": "resolution=merge-duplicates" },
+    body: JSON.stringify(movie),
+  });
+}
+
+async function getTriggerCounts(movieId) {
+  const data = await sbFetch(`trigger_reports?movie_id=eq.${movieId}&select=trigger_id`);
+  const counts = {};
+  TRIGGERS.forEach(t => counts[t.id] = 0);
+  (data || []).forEach(r => { if (counts[r.trigger_id] !== undefined) counts[r.trigger_id]++; });
+  return { counts, total: data?.length || 0 };
+}
+
+async function getPhobias(movieId) {
+  const data = await sbFetch(`phobia_reports?movie_id=eq.${movieId}&select=phobia`);
+  return (data || []).map(r => r.phobia);
+}
+
+async function getRatings(movieId) {
+  const data = await sbFetch(`ratings?movie_id=eq.${movieId}&select=stars`);
+  const ratings = (data || []).map(r => r.stars);
+  const avg = ratings.length ? ratings.reduce((a, b) => a + b, 0) / ratings.length : 0;
+  return { ratings, avg };
+}
+
+async function saveTriggers(movieId, triggerIds) {
+  if (!triggerIds.length) return;
+  await sbFetch("trigger_reports", {
+    method: "POST",
+    body: JSON.stringify(triggerIds.map(trigger_id => ({ movie_id: movieId, trigger_id }))),
+  });
+}
+
+async function savePhobia(movieId, phobia) {
+  if (!phobia) return;
+  await sbFetch("phobia_reports", {
+    method: "POST",
+    body: JSON.stringify({ movie_id: movieId, phobia }),
+  });
+}
+
+async function saveRating(movieId, stars) {
+  await sbFetch("ratings", {
+    method: "POST",
+    body: JSON.stringify({ movie_id: movieId, stars }),
+  });
+}
+
+// TMDB search
+async function searchTMDB(query) {
+  const [moviesRes, tvRes] = await Promise.all([
+    fetch(`${TMDB_BASE}/search/movie?api_key=${TMDB_KEY}&query=${encodeURIComponent(query)}&language=it-IT`),
+    fetch(`${TMDB_BASE}/search/tv?api_key=${TMDB_KEY}&query=${encodeURIComponent(query)}&language=it-IT`),
+  ]);
+  const movies = (await moviesRes.json()).results?.slice(0, 4).map(r => ({ ...r, media_type: "movie" })) || [];
+  const tv = (await tvRes.json()).results?.slice(0, 3).map(r => ({ ...r, media_type: "tv" })) || [];
+  return [...movies, ...tv].slice(0, 7);
+}
+
+async function fetchTMDBDetail(id, type) {
+  const res = await fetch(`${TMDB_BASE}/${type}/${id}?api_key=${TMDB_KEY}&language=it-IT&append_to_response=watch/providers`);
+  return res.json();
+}
+
+// AI fallback search
+async function searchWithAI(query) {
+  const prompt = `Sei un database di film e serie TV. L'utente cerca: "${query}". Rispondi SOLO con un array JSON con al massimo 5 risultati:
+[{"id":"movie-titolo-anno","title":"Titolo","year":"2020","type":"Film","tmdbRating":"7.5","description":"Trama breve in italiano.","platforms":["Netflix"],"genre":["Thriller"],"color":"#1a1a2e","poster":null}]
+Per color scegli un colore hex che si abbina al genere. Rispondi SOLO con il JSON.`;
+  const res = await fetch("https://api.anthropic.com/v1/messages", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ model: "claude-sonnet-4-20250514", max_tokens: 1000, messages: [{ role: "user", content: prompt }] }),
+  });
+  const data = await res.json();
+  const text = data.content?.map(b => b.text || "").join("") || "[]";
+  return JSON.parse(text.replace(/```json|```/g, "").trim());
+}
+
+function TriggerBadge({ trigger, count, total, onClick, selected }) {
+  const pct = total > 0 ? Math.round((count / total) * 100) : 0;
+  const t = TRIGGERS.find(t => t.id === trigger);
+  if (!t) return null;
+  return (
+    <button onClick={() => onClick && onClick(trigger)} style={{ display: "flex", alignItems: "center", gap: "10px", padding: "11px 14px", borderRadius: "10px", border: selected ? `2px solid ${t.color}` : "2px solid transparent", background: selected ? `${t.color}22` : count > 0 ? `${t.color}0d` : "#f5f5f5", cursor: onClick ? "pointer" : "default", transition: "all 0.15s", width: "100%", textAlign: "left" }}>
+      <span style={{ fontSize: "17px", flexShrink: 0 }}>{t.emoji}</span>
+      <div style={{ flex: 1, minWidth: 0 }}>
+        <div style={{ fontSize: "13px", fontWeight: 600, color: "#1a1a1a" }}>{t.label}</div>
+        <div style={{ height: "3px", background: "#e0e0e0", borderRadius: "2px", marginTop: "5px" }}>
+          <div style={{ height: "100%", width: `${pct}%`, background: t.color, borderRadius: "2px", transition: "width 0.5s" }} />
+        </div>
+      </div>
+      <div style={{ fontSize: "12px", color: "#999", minWidth: "40px", textAlign: "right", flexShrink: 0 }}>{count > 0 ? `${count} ▲` : "–"}</div>
+    </button>
+  );
+}
+
+function PlatformTag({ label }) {
+  const colors = { "Netflix": "#e50914", "Prime Video": "#00a8e0", "Disney+": "#113ccf", "Apple TV+": "#555", "Paramount+": "#0064ff" };
+  return <span style={{ fontSize: "11px", background: colors[label] || "#333", color: "#fff", padding: "3px 10px", borderRadius: "20px", fontFamily: "sans-serif", fontWeight: 600 }}>{label}</span>;
+}
+
+function TriggerWatch() {
+  const [query, setQuery] = useState("");
+  const [results, setResults] = useState([]);
+  const [selected, setSelected] = useState(null);
+  const [triggerData, setTriggerData] = useState({ counts: {}, total: 0 });
+  const [phobias, setPhobias] = useState([]);
+  const [ratingData, setRatingData] = useState({ ratings: [], avg: 0 });
+  const [searching, setSearching] = useState(false);
+  const [loadingDetail, setLoadingDetail] = useState(false);
+  const [error, setError] = useState("");
+  const [showVotePanel, setShowVotePanel] = useState(false);
+  const [chosenTriggers, setChosenTriggers] = useState([]);
+  const [phobiaSelected, setPhobiaSelected] = useState("");
+  const [phobiaCustom, setPhobiaCustom] = useState("");
+  const [submittedTrigger, setSubmittedTrigger] = useState(false);
+  const [submittingTrigger, setSubmittingTrigger] = useState(false);
+  const [userStars, setUserStars] = useState(0);
+  const [hoveredStar, setHoveredStar] = useState(0);
+  const [submittedRating, setSubmittedRating] = useState(false);
+  const [view, setView] = useState("search");
+  const [usedTMDB, setUsedTMDB] = useState(true);
+
+  const doSearch = async () => {
+    const q = query.trim();
+    if (!q) return;
+    setSearching(true);
+    setError("");
+    setResults([]);
+    setView("search");
+    try {
+      let items = [];
+      try {
+        items = await searchTMDB(q);
+        setUsedTMDB(true);
+      } catch {
+        items = await searchWithAI(q);
+        setUsedTMDB(false);
+      }
+      if (!items || items.length === 0) setError(`Nessun risultato per "${q}"`);
+      else { setResults(items); setView("list"); }
+    } catch {
+      setError("Errore nella ricerca. Riprova.");
+    }
+    setSearching(false);
+  };
+
+  const selectItem = async (item) => {
+    setLoadingDetail(true);
+    setShowVotePanel(false);
+    setSubmittedTrigger(false);
+    setSubmittedRating(false);
+    setChosenTriggers([]);
+    setPhobiaSelected("");
+    setPhobiaCustom("");
+
+    try {
+      let movieData;
+      if (item.media_type && (item.media_type === "movie" || item.media_type === "tv")) {
+        const detail = await fetchTMDBDetail(item.id, item.media_type);
+        const providers = detail["watch/providers"]?.results?.IT?.flatrate?.map(p => p.provider_name) || [];
+        const title = item.media_type === "movie" ? detail.title : detail.name;
+        const year = ((item.media_type === "movie" ? detail.release_date : detail.first_air_date) || "").slice(0, 4);
+        const genres = detail.genres?.map(g => g.name) || [];
+        const genreColors = { "Horror": "#2c0000", "Thriller": "#1a1a2e", "Commedia": "#e67e22", "Romantico": "#8e2c48", "Fantascienza": "#0d2137", "Animazione": "#1a6b3c", "Drammatico": "#2c1810", "Azione": "#1a0a2e" };
+        const color = genreColors[genres[0]] || "#1a1a2e";
+        const poster = detail.poster_path ? `${IMG_BASE}${detail.poster_path}` : null;
+        movieData = {
+          id: `${item.media_type}-${item.id}`,
+          title,
+          year,
+          type: item.media_type === "movie" ? "Film" : "Serie TV",
+          tmdb_rating: detail.vote_average?.toFixed(1),
+          description: detail.overview || "",
+          platforms: providers,
+          genre: genres,
+          color,
+          poster,
+        };
+      } else {
+        movieData = {
+          id: item.id,
+          title: item.title,
+          year: item.year,
+          type: item.type,
+          tmdb_rating: item.tmdbRating,
+          description: item.description,
+          platforms: item.platforms || [],
+          genre: item.genre || [],
+          color: item.color || "#1a1a2e",
+          poster: null,
+        };
+      }
+
+      // Salva film su Supabase se non esiste
+      await saveMovie({ id: movieData.id, title: movieData.title, year: movieData.year, type: movieData.type, tmdb_rating: movieData.tmdb_rating, description: movieData.description, platforms: movieData.platforms, genre: movieData.genre, color: movieData.color });
+
+      // Carica dati dal db
+      const [td, ph, rd] = await Promise.all([
+        getTriggerCounts(movieData.id),
+        getPhobias(movieData.id),
+        getRatings(movieData.id),
+      ]);
+
+      // Voto personale salvato localmente
+      const localRating = localStorage.getItem(`rating-${movieData.id}`);
+      if (localRating) { setUserStars(parseInt(localRating)); setSubmittedRating(true); }
+      else { setUserStars(0); setSubmittedRating(false); }
+
+      setSelected(movieData);
+      setTriggerData(td);
+      setPhobias(ph);
+      setRatingData(rd);
+      setView("detail");
+    } catch (e) {
+      setError("Errore nel caricamento. Riprova.");
+    }
+    setLoadingDetail(false);
+  };
+
+  const reloadData = async () => {
+    if (!selected) return;
+    const [td, ph, rd] = await Promise.all([
+      getTriggerCounts(selected.id),
+      getPhobias(selected.id),
+      getRatings(selected.id),
+    ]);
+    setTriggerData(td);
+    setPhobias(ph);
+    setRatingData(rd);
+  };
+
+  const submitTriggers = async () => {
+    const phobiaValue = phobiaSelected === "altro" ? phobiaCustom.trim() : phobiaSelected;
+    if (chosenTriggers.length === 0 && !phobiaValue) return;
+    setSubmittingTrigger(true);
+    try {
+      await saveTriggers(selected.id, chosenTriggers);
+      if (phobiaValue) await savePhobia(selected.id, phobiaValue);
+      await reloadData();
+      setSubmittedTrigger(true);
+      setShowVotePanel(false);
+      setChosenTriggers([]);
+      setPhobiaSelected("");
+      setPhobiaCustom("");
+    } catch { }
+    setSubmittingTrigger(false);
+  };
+
+  const submitRating = async () => {
+    if (!userStars || submittedRating) return;
+    try {
+      await saveRating(selected.id, userStars);
+      localStorage.setItem(`rating-${selected.id}`, userStars);
+      await reloadData();
+      setSubmittedRating(true);
+    } catch { }
+  };
+
+  const activeTriggers = TRIGGERS.filter(t => (triggerData.counts[t.id] || 0) > 0).sort((a, b) => (triggerData.counts[b.id] || 0) - (triggerData.counts[a.id] || 0));
+  const filmColor = selected?.color || "#1a1a2e";
+  const canSubmit = chosenTriggers.length > 0 || (phobiaSelected && phobiaSelected !== "altro") || (phobiaSelected === "altro" && phobiaCustom.trim());
+
+  return (
+    <div style={{ minHeight: "100vh", background: "#f8f8f6", fontFamily: "'Georgia', serif", paddingBottom: "80px" }}>
+
+      {/* Header con logo */}
+      <div style={{ background: "#1a1a1a", padding: "28px 20px 24px", textAlign: "center" }}>
+        <div style={{ display: "flex", justifyContent: "center" }}>
+          <svg width="200" height="110" viewBox="0 0 200 110">
+            <ellipse cx="100" cy="28" rx="28" ry="18" fill="none" stroke="#e74c3c" strokeWidth="2.5"/>
+            <circle cx="100" cy="28" r="9" fill="#e74c3c"/>
+            <circle cx="104" cy="24" r="3" fill="#1a1a1a"/>
+            <line x1="100" y1="7" x2="100" y2="2" stroke="#e74c3c" strokeWidth="2" strokeLinecap="round"/>
+            <line x1="118" y1="13" x2="122" y2="9" stroke="#e74c3c" strokeWidth="2" strokeLinecap="round"/>
+            <line x1="82" y1="13" x2="78" y2="9" stroke="#e74c3c" strokeWidth="2" strokeLinecap="round"/>
+            <text x="100" y="68" fontFamily="Georgia, serif" fontSize="26" fontWeight="700" fill="#ffffff" letterSpacing="2" textAnchor="middle">TRIGGER</text>
+            <text x="100" y="94" fontFamily="Georgia, serif" fontSize="26" fontWeight="700" fill="#e74c3c" letterSpacing="2" textAnchor="middle">WATCH</text>
+            <text x="100" y="108" fontFamily="Georgia, serif" fontSize="8" fill="#666" letterSpacing="1.5" fontStyle="italic" textAnchor="middle">find out the triggers before you watch</text>
+          </svg>
+        </div>
+      </div>
+
+      <div style={{ maxWidth: "560px", margin: "0 auto", padding: "24px 16px 0" }}>
+
+        {/* Search */}
+        <div style={{ display: "flex", gap: "8px", marginBottom: "24px" }}>
+          <input value={query} onChange={e => setQuery(e.target.value)} onKeyDown={e => e.key === "Enter" && doSearch()} placeholder="Cerca un film o serie TV…" style={{ flex: 1, padding: "14px 18px", fontSize: "15px", border: "2px solid #e8e8e8", borderRadius: "12px", fontFamily: "Georgia, serif", background: "#fff", outline: "none", color: "#1a1a1a", transition: "border-color 0.2s" }} onFocus={e => e.target.style.borderColor = "#1a1a1a"} onBlur={e => e.target.style.borderColor = "#e8e8e8"} />
+          <button onClick={doSearch} disabled={searching} style={{ padding: "14px 22px", background: searching ? "#999" : "#1a1a1a", color: "#fff", border: "none", borderRadius: "12px", fontSize: "15px", cursor: searching ? "default" : "pointer", fontFamily: "Georgia, serif", fontWeight: 700 }}>
+            {searching ? "…" : "Cerca"}
+          </button>
+        </div>
+
+        {(searching || loadingDetail) && (
+          <div style={{ textAlign: "center", padding: "50px 0" }}>
+            <div style={{ fontSize: "36px", marginBottom: "14px" }}>🎬</div>
+            <div style={{ color: "#999", fontSize: "14px" }}>{searching ? "Ricerca in corso…" : "Caricamento…"}</div>
+          </div>
+        )}
+
+        {!searching && !loadingDetail && error && (
+          <div style={{ textAlign: "center", background: "#fff5f5", border: "1px solid #fecaca", padding: "24px", borderRadius: "14px", fontSize: "14px", color: "#c0392b" }}>
+            <div style={{ fontSize: "30px", marginBottom: "8px" }}>🔍</div>{error}
+          </div>
+        )}
+
+        {!searching && !loadingDetail && !error && view === "search" && (
+          <div style={{ textAlign: "center", padding: "50px 0", color: "#ccc" }}>
+            <div style={{ fontSize: "48px", marginBottom: "14px" }}>🎬</div>
+            <div style={{ fontSize: "15px" }}>Cerca qualsiasi film o serie TV</div>
+            <div style={{ fontSize: "12px", marginTop: "6px" }}>Es: Inception, Breaking Bad, Squid Game…</div>
+          </div>
+        )}
+
+        {/* Results */}
+        {!searching && !loadingDetail && view === "list" && (
+          <div>
+            <div style={{ fontSize: "12px", color: "#aaa", marginBottom: "12px" }}>{results.length} risultat{results.length === 1 ? "o" : "i"} trovat{results.length === 1 ? "o" : "i"}</div>
+            <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
+              {results.map(item => {
+                const title = item.title || item.name;
+                const year = ((item.release_date || item.first_air_date) || item.year || "").slice(0, 4);
+                const type = item.media_type === "movie" ? "Film" : item.media_type === "tv" ? "Serie TV" : item.type;
+                const poster = item.poster_path ? `${IMG_BASE}${item.poster_path}` : null;
+                const color = item.color || "#1a1a2e";
+                return (
+                  <button key={item.id} onClick={() => selectItem(item)} style={{ display: "flex", gap: "14px", alignItems: "flex-start", background: "#fff", border: "1.5px solid #ebebeb", borderRadius: "14px", padding: "12px", cursor: "pointer", textAlign: "left", boxShadow: "0 1px 6px rgba(0,0,0,0.05)", transition: "all 0.15s" }}
+                    onMouseEnter={e => { e.currentTarget.style.borderColor = "#1a1a1a"; e.currentTarget.style.boxShadow = "0 4px 16px rgba(0,0,0,0.1)"; }}
+                    onMouseLeave={e => { e.currentTarget.style.borderColor = "#ebebeb"; e.currentTarget.style.boxShadow = "0 1px 6px rgba(0,0,0,0.05)"; }}
+                  >
+                    {poster
+                      ? <img src={poster} alt="" style={{ width: "52px", height: "78px", borderRadius: "8px", objectFit: "cover", flexShrink: 0 }} />
+                      : <div style={{ width: "52px", height: "78px", borderRadius: "8px", flexShrink: 0, background: `linear-gradient(135deg, ${color}, ${color}88)`, display: "flex", alignItems: "center", justifyContent: "center", fontSize: "24px" }}>{type === "Film" ? "🎬" : "📺"}</div>
+                    }
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div style={{ fontWeight: 700, fontSize: "15px", color: "#1a1a1a" }}>{title}</div>
+                      <div style={{ fontSize: "12px", color: "#aaa", marginTop: "2px", marginBottom: "6px" }}>{type} · {year} {item.vote_average ? `· ⭐ ${item.vote_average.toFixed(1)}` : item.tmdbRating ? `· ⭐ ${item.tmdbRating}` : ""}</div>
+                      <div style={{ fontSize: "12px", color: "#555", lineHeight: 1.5, overflow: "hidden", display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical" }}>{item.overview || item.description || ""}</div>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* Detail */}
+        {!loadingDetail && view === "detail" && selected && (
+          <div>
+            <button onClick={() => setView("list")} style={{ background: "none", border: "none", color: "#999", fontSize: "13px", cursor: "pointer", marginBottom: "16px", padding: 0, fontFamily: "Georgia, serif" }}>← Torna ai risultati</button>
+
+            {/* Film card */}
+            <div style={{ background: "#fff", borderRadius: "16px", border: "1.5px solid #ebebeb", overflow: "hidden", marginBottom: "14px", boxShadow: "0 2px 16px rgba(0,0,0,0.08)" }}>
+              {selected.poster
+                ? <img src={selected.poster} alt={selected.title} style={{ width: "100%", maxHeight: "280px", objectFit: "cover" }} />
+                : (
+                  <div style={{ background: `linear-gradient(135deg, ${filmColor}ff, ${filmColor}88)`, padding: "28px 20px", position: "relative", overflow: "hidden" }}>
+                    <div style={{ position: "absolute", inset: 0, background: "repeating-linear-gradient(45deg, rgba(255,255,255,0.03) 0px, rgba(255,255,255,0.03) 1px, transparent 1px, transparent 14px)" }} />
+                    <div style={{ position: "relative", display: "flex", gap: "16px", alignItems: "flex-start" }}>
+                      <div style={{ fontSize: "52px", lineHeight: 1 }}>{selected.type === "Film" ? "🎬" : "📺"}</div>
+                      <div style={{ flex: 1 }}>
+                        <h2 style={{ margin: 0, fontSize: "20px", fontWeight: 700, color: "#fff" }}>{selected.title}</h2>
+                        <div style={{ fontSize: "12px", color: "rgba(255,255,255,0.55)", marginTop: "4px" }}>{selected.type} · {selected.year}</div>
+                        <div style={{ display: "flex", gap: "6px", flexWrap: "wrap", marginTop: "10px" }}>
+                          {selected.genre?.map(g => <span key={g} style={{ fontSize: "11px", background: "rgba(255,255,255,0.15)", color: "rgba(255,255,255,0.85)", padding: "3px 10px", borderRadius: "20px" }}>{g}</span>)}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                )
+              }
+              <div style={{ padding: "16px 18px" }}>
+                {selected.poster && <h2 style={{ margin: "0 0 6px", fontSize: "18px", fontWeight: 700, color: "#1a1a1a" }}>{selected.title} <span style={{ fontSize: "13px", color: "#aaa", fontWeight: 400 }}>{selected.type} · {selected.year}</span></h2>}
+                <p style={{ margin: "0 0 14px", fontSize: "13px", color: "#444", lineHeight: 1.6 }}>{selected.description}</p>
+                <div style={{ display: "flex", alignItems: "center", gap: "16px", flexWrap: "wrap", paddingTop: "12px", borderTop: "1px solid #f0f0f0" }}>
+                  {selected.tmdb_rating && <div style={{ display: "flex", alignItems: "center", gap: "6px" }}><span style={{ fontSize: "12px", color: "#aaa" }}>TMDB</span><span style={{ fontSize: "14px", fontWeight: 700, color: "#f39c12" }}>⭐ {selected.tmdb_rating}</span></div>}
+                  {ratingData.ratings.length > 0 && <div style={{ display: "flex", alignItems: "center", gap: "6px" }}><span style={{ fontSize: "12px", color: "#aaa" }}>Community</span><span style={{ fontSize: "14px", color: "#e67e22" }}>{"★".repeat(Math.round(ratingData.avg))}{"☆".repeat(5 - Math.round(ratingData.avg))}</span><span style={{ fontSize: "12px", color: "#aaa" }}>{ratingData.avg.toFixed(1)} ({ratingData.ratings.length})</span></div>}
+                </div>
+                {selected.platforms?.length > 0 && <div style={{ display: "flex", gap: "6px", flexWrap: "wrap", marginTop: "12px" }}>{selected.platforms.map(p => <PlatformTag key={p} label={p} />)}</div>}
+              </div>
+            </div>
+
+            {/* Stelline */}
+            <div style={{ background: "#fff", borderRadius: "16px", border: "1.5px solid #ebebeb", padding: "18px", marginBottom: "14px", boxShadow: "0 2px 16px rgba(0,0,0,0.07)" }}>
+              <h3 style={{ margin: "0 0 4px", fontSize: "15px", fontWeight: 700, color: "#1a1a1a" }}>⭐ Vota questo titolo</h3>
+              {!submittedRating ? (
+                <>
+                  <p style={{ margin: "0 0 12px", fontSize: "12px", color: "#aaa" }}>Quanto lo consiglieresti? Scegli e poi conferma.</p>
+                  <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
+                    <div style={{ display: "flex", gap: "2px" }}>
+                      {[1,2,3,4,5].map(n => (
+                        <button key={n} onClick={() => setUserStars(n)} onMouseEnter={() => setHoveredStar(n)} onMouseLeave={() => setHoveredStar(0)} style={{ background: "none", border: "none", padding: "4px", cursor: "pointer", fontSize: "28px", lineHeight: 1, transition: "transform 0.1s", transform: (hoveredStar || userStars) >= n ? "scale(1.2)" : "scale(1)", color: (hoveredStar || userStars) >= n ? "#f39c12" : "#ddd" }}>★</button>
+                      ))}
+                    </div>
+                    {(hoveredStar > 0 || userStars > 0) && <span style={{ fontSize: "13px", color: "#f39c12", fontWeight: 600 }}>{["","Pessimo","Così così","Discreto","Buono","Ottimo!"][hoveredStar || userStars]}</span>}
+                  </div>
+                  {userStars > 0 && (
+                    <div style={{ display: "flex", gap: "8px", marginTop: "12px" }}>
+                      <button onClick={() => setUserStars(0)} style={{ padding: "8px 16px", background: "#f5f5f5", border: "none", borderRadius: "10px", fontSize: "13px", cursor: "pointer", fontFamily: "Georgia, serif", color: "#888" }}>Resetta</button>
+                      <button onClick={submitRating} style={{ padding: "8px 20px", background: "#f39c12", border: "none", borderRadius: "10px", fontSize: "13px", cursor: "pointer", fontFamily: "Georgia, serif", color: "#fff", fontWeight: 700 }}>Conferma voto</button>
+                    </div>
+                  )}
+                </>
+              ) : (
+                <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
+                  <div style={{ fontSize: "22px" }}>{[1,2,3,4,5].map(n => <span key={n} style={{ color: userStars >= n ? "#f39c12" : "#ddd" }}>★</span>)}</div>
+                  <span style={{ fontSize: "13px", color: "#27ae60", fontWeight: 600 }}>✓ Voto inviato!</span>
+                  <button onClick={() => { setSubmittedRating(false); setUserStars(0); localStorage.removeItem(`rating-${selected.id}`); }} style={{ background: "none", border: "none", color: "#bbb", fontSize: "12px", cursor: "pointer", fontFamily: "Georgia, serif" }}>Modifica</button>
+                </div>
+              )}
+            </div>
+
+            {/* Trigger warnings */}
+            <div style={{ background: "#fff", borderRadius: "16px", border: "1.5px solid #ebebeb", padding: "18px", marginBottom: "12px", boxShadow: "0 2px 16px rgba(0,0,0,0.07)" }}>
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "14px" }}>
+                <div>
+                  <h3 style={{ margin: 0, fontSize: "15px", fontWeight: 700, color: "#1a1a1a" }}>⚠️ Trigger Warning</h3>
+                  <div style={{ fontSize: "12px", color: "#aaa", marginTop: "3px" }}>{triggerData.total > 0 ? `${triggerData.total} segnalazion${triggerData.total === 1 ? "e" : "i"} della community` : "Nessuna segnalazione ancora — sii il primo!"}</div>
+                </div>
+                {activeTriggers.length === 0 && triggerData.total > 0 && <span style={{ fontSize: "12px", color: "#27ae60", background: "#eafaf1", padding: "4px 12px", borderRadius: "20px", fontWeight: 600 }}>✓ Nessuno</span>}
+              </div>
+              {activeTriggers.length > 0
+                ? <div style={{ display: "flex", flexDirection: "column", gap: "7px" }}>{activeTriggers.map(t => <TriggerBadge key={t.id} trigger={t.id} count={triggerData.counts[t.id]} total={triggerData.total} onClick={null} selected={false} />)}</div>
+                : <div style={{ textAlign: "center", color: "#ccc", fontSize: "13px", padding: "12px 0" }}>Ancora nessun trigger segnalato per questo titolo.</div>
+              }
+              {phobias.length > 0 && (
+                <div style={{ marginTop: "14px", paddingTop: "14px", borderTop: "1px solid #f0f0f0" }}>
+                  <div style={{ fontSize: "13px", fontWeight: 600, color: "#1a1a1a", marginBottom: "8px" }}>😨 Fobie segnalate</div>
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: "6px" }}>
+                    {[...new Set(phobias)].map((p, i) => {
+                      const count = phobias.filter(x => x === p).length;
+                      const label = PHOBIAS.find(ph => ph.id === p)?.label || p;
+                      return <span key={i} style={{ fontSize: "12px", background: "#eaf4fb", color: "#2980b9", padding: "4px 12px", borderRadius: "20px", border: "1px solid #d0e8f5" }}>{label} {count > 1 && <strong>×{count}</strong>}</span>;
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {!submittedTrigger && !showVotePanel && (
+              <button onClick={() => setShowVotePanel(true)} style={{ width: "100%", padding: "15px", background: "#fff", border: "2px dashed #ddd", borderRadius: "14px", fontSize: "14px", color: "#888", cursor: "pointer", fontFamily: "Georgia, serif", transition: "all 0.2s" }}
+                onMouseEnter={e => { e.currentTarget.style.borderColor = "#1a1a1a"; e.currentTarget.style.color = "#1a1a1a"; }}
+                onMouseLeave={e => { e.currentTarget.style.borderColor = "#ddd"; e.currentTarget.style.color = "#888"; }}
+              >+ Segnala un trigger warning</button>
+            )}
+
+            {submittedTrigger && (
+              <div style={{ textAlign: "center", background: "#eafaf1", border: "1.5px solid #a9dfbf", borderRadius: "14px", padding: "16px", fontSize: "14px", color: "#1e8449" }}>
+                <div style={{ fontSize: "22px", marginBottom: "4px" }}>✓</div>
+                <strong>Grazie per la segnalazione!</strong>
+                <div style={{ marginTop: "8px" }}><button onClick={() => setSubmittedTrigger(false)} style={{ background: "none", border: "none", color: "#aaa", fontSize: "12px", cursor: "pointer", fontFamily: "Georgia, serif" }}>Aggiungi altri trigger</button></div>
+              </div>
+            )}
+
+            {/* Vote panel */}
+            {showVotePanel && (
+              <div style={{ background: "#fff", borderRadius: "16px", border: "2px solid #1a1a1a", padding: "20px", boxShadow: "0 8px 32px rgba(0,0,0,0.12)" }}>
+                <h3 style={{ margin: "0 0 4px", fontSize: "15px", fontWeight: 700, color: "#1a1a1a" }}>Cosa hai notato?</h3>
+                <p style={{ margin: "0 0 16px", fontSize: "12px", color: "#aaa" }}>Seleziona tutto ciò che è presente in questo titolo</p>
+                <div style={{ display: "flex", flexDirection: "column", gap: "6px", marginBottom: "16px" }}>
+                  {TRIGGERS.map(t => <TriggerBadge key={t.id} trigger={t.id} count={triggerData.counts[t.id] || 0} total={triggerData.total} onClick={id => setChosenTriggers(prev => prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id])} selected={chosenTriggers.includes(t.id)} />)}
+                </div>
+                <div style={{ padding: "14px", background: "#f0f7ff", borderRadius: "10px", border: "1px solid #d0e8f5", marginBottom: "16px" }}>
+                  <div style={{ fontSize: "13px", fontWeight: 600, color: "#1a1a1a", marginBottom: "10px" }}>😨 Hai notato una fobia?</div>
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: "7px" }}>
+                    {PHOBIAS.map(p => (
+                      <button key={p.id} onClick={() => setPhobiaSelected(prev => prev === p.id ? "" : p.id)} style={{ padding: "7px 12px", borderRadius: "20px", border: "1.5px solid", borderColor: phobiaSelected === p.id ? "#2980b9" : "#d0e8f5", background: phobiaSelected === p.id ? "#2980b9" : "#fff", color: phobiaSelected === p.id ? "#fff" : "#444", fontSize: "12px", cursor: "pointer", fontFamily: "Georgia, serif", transition: "all 0.15s" }}>{p.label}</button>
+                    ))}
+                  </div>
+                  {phobiaSelected === "altro" && (
+                    <input value={phobiaCustom} onChange={e => setPhobiaCustom(e.target.value)} placeholder="Specifica la fobia…" style={{ width: "100%", marginTop: "10px", padding: "10px 12px", fontSize: "13px", border: "1.5px solid #d0e8f5", borderRadius: "8px", fontFamily: "Georgia, serif", background: "#fff", outline: "none", color: "#1a1a1a", boxSizing: "border-box" }} autoFocus />
+                  )}
+                </div>
+                <div style={{ display: "flex", gap: "10px" }}>
+                  <button onClick={() => { setShowVotePanel(false); setChosenTriggers([]); setPhobiaSelected(""); setPhobiaCustom(""); }} style={{ flex: 1, padding: "13px", background: "#f5f5f5", border: "none", borderRadius: "12px", fontSize: "14px", cursor: "pointer", fontFamily: "Georgia, serif", color: "#666" }}>Annulla</button>
+                  <button onClick={submitTriggers} disabled={!canSubmit || submittingTrigger} style={{ flex: 2, padding: "13px", background: canSubmit && !submittingTrigger ? "#1a1a1a" : "#e0e0e0", color: canSubmit && !submittingTrigger ? "#fff" : "#aaa", border: "none", borderRadius: "12px", fontSize: "14px", cursor: canSubmit && !submittingTrigger ? "pointer" : "default", fontFamily: "Georgia, serif", fontWeight: 700 }}>
+                    {submittingTrigger ? "Invio…" : `Invia${chosenTriggers.length > 0 ? ` (${chosenTriggers.length})` : ""}`}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Footer */}
+            <div style={{ textAlign: "center", marginTop: "28px", fontSize: "11px", color: "#ccc" }}>
+              Trigger warning segnalati dalla community<br />
+              <a href="https://www.themoviedb.org" target="_blank" rel="noreferrer" style={{ color: "#aaa" }}>
+                <img src="https://www.themoviedb.org/assets/2/v4/logos/v2/blue_short-8e7b30f73a4020692ccca9c88bafe5dcb6f8a62a4c6bc55cd9ba82bb2cd95f6c.svg" alt="TMDB" style={{ height: "12px", verticalAlign: "middle", marginTop: "6px" }} />
+              </a>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+    const root = ReactDOM.createRoot(document.getElementById('root'));
+    root.render(React.createElement(TriggerWatch));
+  </script>
+</body>
+</html>
